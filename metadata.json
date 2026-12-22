@@ -1,0 +1,6 @@
+{
+  "name": "Northern Fashions Ltd. — Garment Quality Inspection",
+  "description": "Sewing line End-Line and In-Line Quality Inspection, DHU calculator, multi-inspector tracking, and floor summary reporting system for Northern Fashions Ltd.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
