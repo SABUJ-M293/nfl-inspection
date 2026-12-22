@@ -8,6 +8,7 @@ import {
   LineDayRecord,
 } from '../types/inspection';
 import { aggregateLineRecord, formatDhu } from '../utils/qualityMath';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface WorkspaceToolbarProps {
   floorId: FloorId;
@@ -185,6 +186,9 @@ export function WorkspaceToolbar({
                 </span>
               </button>
             )}
+
+            {/* PWA Install Action (auto-hidden when already installed) */}
+            <PWAInstallButton lang={lang} />
           </div>
         </div>
 

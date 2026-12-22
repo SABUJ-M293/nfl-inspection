@@ -43,6 +43,7 @@ import { HourlyInspectionMatrix } from './components/HourlyInspectionMatrix';
 import { OperatorDefectsPanel } from './components/OperatorDefectsPanel';
 import { FloorSummaryView } from './components/FloorSummaryView';
 import { InspectorsManagementView } from './components/InspectorsManagementView';
+import { OfflineBanner } from './components/OfflineBanner';
 
 const CLOUD_SYNC_DEBOUNCE_MS = 1000;
 
@@ -517,6 +518,8 @@ export default function App() {
         lang={lang}
         onPrint={() => window.print()}
       />
+
+      <OfflineBanner lang={lang} />
 
       <WorkspaceToolbar
         floorId={floorId}
