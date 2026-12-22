@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowUpRight, Download, Lock, Upload } from 'lucide-react';
+import { ArrowUpRight, CloudUpload, Download, Lock, Upload } from 'lucide-react';
 import { FLOOR_BY_ID, FLOORS } from '../data/factoryConfig';
 import { getText } from '../data/translations';
 import {
@@ -26,6 +26,7 @@ interface FloorSummaryViewProps {
   onSelectFloor: (floorId: FloorId) => void;
   onOpenLine: (floorId: FloorId, line: string) => void;
   onImportRecords: (records: Record<string, LineDayRecord>) => void;
+  onSyncAllToCloud: () => Promise<{ ok: boolean; count: number; message?: string }>;
 }
 
 export function FloorSummaryView({
@@ -37,12 +38,14 @@ export function FloorSummaryView({
   onSelectFloor,
   onOpenLine,
   onImportRecords,
+  onSyncAllToCloud,
 }: FloorSummaryViewProps) {
   const t = getText(lang);
   const [scopeFilter, setScopeFilter] = useState<InspectionType | 'all'>(
     inspectionType
   );
   const [importMessage, setImportMessage] = useState<string>('');
+  const [syncingCloud, setSyncingCloud] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const floorConfig = FLOOR_BY_ID[floorId];
@@ -85,6 +88,29 @@ export function FloorSummaryView({
     a.download = `Northern_Fashions_QC_Backup_${date}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleSyncCloudClick = async () => {
+    setSyncingCloud(true);
+    setImportMessage('');
+    try {
+      const res = await onSyncAllToCloud();
+      if (res.ok) {
+        setImportMessage(
+          lang === 'bn'
+            ? `${res.count}টি লাইন রিপোর্ট Firebase ক্লাউডে সিঙ্ক হয়েছে।`
+            : `Synced ${res.count} line records to Firebase Firestore.`
+        );
+      } else {
+        setImportMessage(
+          lang === 'bn'
+            ? 'Firebase সিঙ্ক ব্যর্থ হয়েছে — অনুগ্রহ করে Firestore Rules যাচাই করুন।'
+            : 'Firebase sync failed — check Firestore security rules in Firebase Console.'
+        );
+      }
+    } finally {
+      setSyncingCloud(false);
+    }
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -162,6 +188,24 @@ export function FloorSummaryView({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={handleSyncCloudClick}
+            disabled={syncingCloud}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+          >
+            <CloudUpload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {syncingCloud
+                ? lang === 'bn'
+                  ? 'সিঙ্ক হচ্ছে...'
+                  : 'Syncing...'
+                : lang === 'bn'
+                ? 'ক্লাউডে সিঙ্ক'
+                : 'Sync to Cloud'}
+            </span>
+          </button>
 
           <button
             type="button"

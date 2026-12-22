@@ -396,27 +396,107 @@ export function saveAllRecords(records: Record<string, LineDayRecord>): void {
   }
 }
 
+export function normalizeLineRecord(
+  docId: string,
+  raw: unknown
+): LineDayRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Partial<LineDayRecord>;
+  const validFloorIds = new Set(FLOORS.map((f) => f.id));
+
+  if (
+    typeof data.date !== 'string' ||
+    !data.floorId ||
+    !validFloorIds.has(data.floorId) ||
+    typeof data.line !== 'string' ||
+    (data.inspectionType !== 'end-line' && data.inspectionType !== 'in-line')
+  ) {
+    return null;
+  }
+
+  const base = createEmptyLineRecord(
+    data.date,
+    data.floorId,
+    data.line,
+    data.inspectionType
+  );
+  base.id = typeof data.id === 'string' && data.id ? data.id : docId;
+  base.inspectorCount = data.inspectorCount === 3 ? 3 : 2;
+  base.zeroDefectsOpCount =
+    typeof data.zeroDefectsOpCount === 'number' && data.zeroDefectsOpCount >= 0
+      ? data.zeroDefectsOpCount
+      : 0;
+  base.lineFrozen = Boolean(data.lineFrozen);
+  base.operatorDefects = Array.isArray(data.operatorDefects)
+    ? data.operatorDefects
+    : [];
+
+  if (data.inspectors && typeof data.inspectors === 'object') {
+    for (const slot of ['inspector-1', 'inspector-2', 'inspector-3'] as const) {
+      if (data.inspectors[slot]) {
+        base.inspectors[slot] = {
+          ...base.inspectors[slot],
+          ...data.inspectors[slot],
+          slotId: slot,
+        };
+      }
+    }
+  }
+
+  if (data.sheets && typeof data.sheets === 'object') {
+    for (const slot of ['inspector-1', 'inspector-2', 'inspector-3'] as const) {
+      const incoming = data.sheets[slot];
+      if (!incoming || typeof incoming !== 'object') continue;
+      const hydrated = createEmptySheet();
+      hydrated.checkQty = Array.isArray(incoming.checkQty)
+        ? [...incoming.checkQty, ...Array(HOUR_COUNT).fill(0)].slice(0, HOUR_COUNT)
+        : hydrated.checkQty;
+      hydrated.defectiveGmts = Array.isArray(incoming.defectiveGmts)
+        ? [...incoming.defectiveGmts, ...Array(HOUR_COUNT).fill(0)].slice(0, HOUR_COUNT)
+        : hydrated.defectiveGmts;
+      hydrated.defectsRectified = Array.isArray(incoming.defectsRectified)
+        ? [...incoming.defectsRectified, ...Array(HOUR_COUNT).fill(0)].slice(0, HOUR_COUNT)
+        : hydrated.defectsRectified;
+      hydrated.frozenHours = Array.isArray(incoming.frozenHours)
+        ? [...incoming.frozenHours, ...Array(HOUR_COUNT).fill(false)].slice(0, HOUR_COUNT)
+        : hydrated.frozenHours;
+      hydrated.sheetFrozen = Boolean(incoming.sheetFrozen);
+      hydrated.styleNo = typeof incoming.styleNo === 'string' ? incoming.styleNo : '';
+      hydrated.buyerName = typeof incoming.buyerName === 'string' ? incoming.buyerName : '';
+      hydrated.updatedAt =
+        typeof incoming.updatedAt === 'string'
+          ? incoming.updatedAt
+          : hydrated.updatedAt;
+
+      if (incoming.defects && typeof incoming.defects === 'object') {
+        for (const cat of DEFECT_CATEGORIES) {
+          const row = incoming.defects[cat.id];
+          if (Array.isArray(row)) {
+            hydrated.defects[cat.id] = [
+              ...row.map((n) => Math.max(0, Number(n) || 0)),
+              ...Array(HOUR_COUNT).fill(0),
+            ].slice(0, HOUR_COUNT);
+          }
+        }
+      }
+      base.sheets[slot] = hydrated;
+    }
+  }
+
+  return base;
+}
+
 export function validateImportedRecords(
   payload: unknown
 ): Record<string, LineDayRecord> | null {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return null;
   }
-  const validFloorIds = new Set(FLOORS.map((f) => f.id));
   const out: Record<string, LineDayRecord> = {};
   for (const [key, value] of Object.entries(payload as Record<string, unknown>)) {
-    if (!value || typeof value !== 'object') continue;
-    const rec = value as LineDayRecord;
-    if (
-      typeof rec.id === 'string' &&
-      typeof rec.date === 'string' &&
-      validFloorIds.has(rec.floorId) &&
-      typeof rec.line === 'string' &&
-      (rec.inspectionType === 'end-line' || rec.inspectionType === 'in-line') &&
-      rec.sheets &&
-      typeof rec.sheets === 'object'
-    ) {
-      out[key] = rec;
+    const normalized = normalizeLineRecord(key, value);
+    if (normalized) {
+      out[normalized.id] = normalized;
     }
   }
   return Object.keys(out).length > 0 ? out : null;

@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowDown, Lock, Unlock } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { ArrowDown, Lock, Unlock, X } from 'lucide-react';
 import { buildRecordKey, FLOOR_BY_ID } from './data/factoryConfig';
 import { getText } from './data/translations';
+import {
+  auth,
+  signInWithGoogle,
+  signOutUser,
+  testFirestoreConnection,
+} from './firebase';
 import {
   FloorId,
   InspectionType,
@@ -11,6 +18,12 @@ import {
   OperatorDefectRecord,
   ViewTab,
 } from './types/inspection';
+import {
+  LineRecordPatch,
+  subscribeLineInspections,
+  syncLineRecordToFirestore,
+  uploadRecordsToFirestore,
+} from './utils/firestoreSync';
 import {
   aggregateLineRecord,
   computePeriodDhu,
@@ -31,6 +44,8 @@ import { OperatorDefectsPanel } from './components/OperatorDefectsPanel';
 import { FloorSummaryView } from './components/FloorSummaryView';
 import { InspectorsManagementView } from './components/InspectorsManagementView';
 
+const CLOUD_SYNC_DEBOUNCE_MS = 1000;
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ViewTab>('inspection');
   const [floorId, setFloorId] = useState<FloorId>('sewing-01');
@@ -44,11 +59,134 @@ export default function App() {
   const [allRecords, setAllRecords] = useState<Record<string, LineDayRecord>>(() =>
     loadAllRecords()
   );
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudErrorDismissed, setCloudErrorDismissed] = useState(false);
 
-  // Persist to localStorage whenever records change
+  const pendingSyncTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(
+    new Map()
+  );
+
+  // Persist locally as instant offline cache
   useEffect(() => {
     saveAllRecords(allRecords);
   }, [allRecords]);
+
+  // Auth readiness gate: track Firebase Auth state before attaching Firestore listeners
+  useEffect(() => {
+    const unsubscribeAuth = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setCloudError(null);
+      }
+    });
+    return unsubscribeAuth;
+  }, []);
+
+  // Only attach onSnapshot listener when auth is ready and a user is signed in
+  const uid = user?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !uid) return;
+
+    testFirestoreConnection().catch(() => {
+      // Handled via live subscription error callback
+    });
+
+    const unsubscribe = subscribeLineInspections(
+      (cloudRecords) => {
+        setCloudError(null);
+        if (Object.keys(cloudRecords).length > 0) {
+          setAllRecords((prev) => ({
+            ...prev,
+            ...cloudRecords,
+          }));
+        }
+      },
+      (err) => {
+        setCloudErrorDismissed(false);
+        if (err.code === 'permission-denied') {
+          setCloudError(
+            'Firestore permission denied on nfl-inspection. In Firebase Console -> Firestore Database -> Rules, allow authenticated access to the "line_inspections" collection. Local storage remains active.'
+          );
+        } else {
+          setCloudError(
+            `Cloud sync unavailable (${err.code || 'offline'}). Changes are safely saved locally on this device.`
+          );
+        }
+      }
+    );
+
+    const timers = pendingSyncTimers.current;
+    return () => {
+      unsubscribe();
+      timers.forEach((timerId) => clearTimeout(timerId));
+      timers.clear();
+    };
+  }, [authReady, uid]);
+
+  const scheduleCloudSync = useCallback(
+    (record: LineDayRecord, patch: LineRecordPatch) => {
+      if (!auth.currentUser) return;
+      const timerKey =
+        patch.kind === 'sheet' ? `${record.id}::${patch.slot}` : `${record.id}::full`;
+      const existingTimer = pendingSyncTimers.current.get(timerKey);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+      }
+      const nextTimer = setTimeout(() => {
+        pendingSyncTimers.current.delete(timerKey);
+        if (!auth.currentUser) return;
+        syncLineRecordToFirestore(record, patch).then((res) => {
+          if (res.ok) {
+            setCloudError(null);
+          } else if (res.code === 'permission-denied') {
+            setCloudErrorDismissed(false);
+            setCloudError(
+              'Firestore permission denied on nfl-inspection. In Firebase Console -> Firestore Database -> Rules, allow authenticated access to the "line_inspections" collection. Local storage remains active.'
+            );
+          }
+        });
+      }, CLOUD_SYNC_DEBOUNCE_MS);
+      pendingSyncTimers.current.set(timerKey, nextTimer);
+    },
+    []
+  );
+
+  const handleSignIn = async () => {
+    setAuthBusy(true);
+    setCloudError(null);
+    setCloudErrorDismissed(false);
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      if (code !== 'auth/popup-closed-by-user') {
+        setCloudError(
+          code === 'auth/unauthorized-domain'
+            ? 'Add this preview domain under Firebase Console -> Authentication -> Settings -> Authorized domains to enable Google Sign-In.'
+            : 'Google Sign-In could not complete. Ensure Google provider is enabled in Firebase Console -> Authentication.'
+        );
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthBusy(true);
+    try {
+      await signOutUser();
+      setCloudError(null);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   const currentKey = buildRecordKey(date, floorId, line, inspectionType);
 
@@ -72,12 +210,19 @@ export default function App() {
     [allRecords, date, floorId, line, inspectionType]
   );
 
-  const updateCurrentRecord = (updater: (prev: LineDayRecord) => LineDayRecord) => {
+  const updateCurrentRecord = (
+    updater: (prev: LineDayRecord) => LineDayRecord,
+    patch: LineRecordPatch = { kind: 'full' }
+  ) => {
     setAllRecords((prevAll) => {
       const existing =
         prevAll[currentKey] ||
         createEmptyLineRecord(date, floorId, line, inspectionType);
       const updated = updater(existing);
+      if (updated === existing) {
+        return prevAll;
+      }
+      scheduleCloudSync(updated, patch);
       return {
         ...prevAll,
         [currentKey]: updated,
@@ -100,17 +245,20 @@ export default function App() {
   };
 
   const handleChangeInspectorCount = (count: 2 | 3) => {
-    updateCurrentRecord((rec) => ({
-      ...rec,
-      inspectorCount: count,
-      inspectors: {
-        ...rec.inspectors,
-        'inspector-3': {
-          ...rec.inspectors['inspector-3'],
-          active: count === 3,
+    updateCurrentRecord(
+      (rec) => ({
+        ...rec,
+        inspectorCount: count,
+        inspectors: {
+          ...rec.inspectors,
+          'inspector-3': {
+            ...rec.inspectors['inspector-3'],
+            active: count === 3,
+          },
         },
-      },
-    }));
+      }),
+      { kind: 'full' }
+    );
     if (count === 2 && selectedSlot === 'inspector-3') {
       setSelectedSlot('inspector-1');
     }
@@ -122,28 +270,32 @@ export default function App() {
     hourIndex: number,
     value: number
   ) => {
-    updateCurrentRecord((rec) => {
-      const sheet = rec.sheets[slot];
-      if (rec.lineFrozen || sheet.sheetFrozen || sheet.frozenHours[hourIndex]) {
-        return rec;
-      }
-      const nextCatRow = [...(sheet.defects[categoryId] || Array(10).fill(0))];
-      nextCatRow[hourIndex] = value;
-      return {
-        ...rec,
-        sheets: {
-          ...rec.sheets,
-          [slot]: {
-            ...sheet,
-            defects: {
-              ...sheet.defects,
-              [categoryId]: nextCatRow,
+    updateCurrentRecord(
+      (rec) => {
+        const sheet = rec.sheets[slot];
+        if (rec.lineFrozen || sheet.sheetFrozen || sheet.frozenHours[hourIndex]) {
+          return rec;
+        }
+        const nextCatRow = [...(sheet.defects[categoryId] || Array(10).fill(0))];
+        if (nextCatRow[hourIndex] === value) return rec;
+        nextCatRow[hourIndex] = value;
+        return {
+          ...rec,
+          sheets: {
+            ...rec.sheets,
+            [slot]: {
+              ...sheet,
+              defects: {
+                ...sheet.defects,
+                [categoryId]: nextCatRow,
+              },
+              updatedAt: new Date().toISOString(),
             },
-            updatedAt: new Date().toISOString(),
           },
-        },
-      };
-    });
+        };
+      },
+      { kind: 'sheet', slot }
+    );
   };
 
   const handleUpdateMetric = (
@@ -152,25 +304,29 @@ export default function App() {
     hourIndex: number,
     value: number
   ) => {
-    updateCurrentRecord((rec) => {
-      const sheet = rec.sheets[slot];
-      if (rec.lineFrozen || sheet.sheetFrozen || sheet.frozenHours[hourIndex]) {
-        return rec;
-      }
-      const nextArr = [...sheet[field]];
-      nextArr[hourIndex] = value;
-      return {
-        ...rec,
-        sheets: {
-          ...rec.sheets,
-          [slot]: {
-            ...sheet,
-            [field]: nextArr,
-            updatedAt: new Date().toISOString(),
+    updateCurrentRecord(
+      (rec) => {
+        const sheet = rec.sheets[slot];
+        if (rec.lineFrozen || sheet.sheetFrozen || sheet.frozenHours[hourIndex]) {
+          return rec;
+        }
+        if (sheet[field][hourIndex] === value) return rec;
+        const nextArr = [...sheet[field]];
+        nextArr[hourIndex] = value;
+        return {
+          ...rec,
+          sheets: {
+            ...rec.sheets,
+            [slot]: {
+              ...sheet,
+              [field]: nextArr,
+              updatedAt: new Date().toISOString(),
+            },
           },
-        },
-      };
-    });
+        };
+      },
+      { kind: 'sheet', slot }
+    );
   };
 
   const handleUpdateMeta = (
@@ -178,97 +334,118 @@ export default function App() {
     field: 'styleNo' | 'buyerName',
     value: string
   ) => {
-    updateCurrentRecord((rec) => {
-      const sheet = rec.sheets[slot];
-      if (rec.lineFrozen || sheet.sheetFrozen) return rec;
-      return {
-        ...rec,
-        sheets: {
-          ...rec.sheets,
-          [slot]: {
-            ...sheet,
-            [field]: value,
-            updatedAt: new Date().toISOString(),
+    updateCurrentRecord(
+      (rec) => {
+        const sheet = rec.sheets[slot];
+        if (rec.lineFrozen || sheet.sheetFrozen) return rec;
+        return {
+          ...rec,
+          sheets: {
+            ...rec.sheets,
+            [slot]: {
+              ...sheet,
+              [field]: value,
+              updatedAt: new Date().toISOString(),
+            },
           },
-        },
-      };
-    });
+        };
+      },
+      { kind: 'sheet', slot }
+    );
   };
 
   const handleToggleFreezeHour = (slot: InspectorSlotId, hourIndex: number) => {
-    updateCurrentRecord((rec) => {
-      const sheet = rec.sheets[slot];
-      if (rec.lineFrozen || sheet.sheetFrozen) return rec;
-      const nextFrozen = [...sheet.frozenHours];
-      nextFrozen[hourIndex] = !nextFrozen[hourIndex];
-      return {
-        ...rec,
-        sheets: {
-          ...rec.sheets,
-          [slot]: {
-            ...sheet,
-            frozenHours: nextFrozen,
-            updatedAt: new Date().toISOString(),
+    updateCurrentRecord(
+      (rec) => {
+        const sheet = rec.sheets[slot];
+        if (rec.lineFrozen || sheet.sheetFrozen) return rec;
+        const nextFrozen = [...sheet.frozenHours];
+        nextFrozen[hourIndex] = !nextFrozen[hourIndex];
+        return {
+          ...rec,
+          sheets: {
+            ...rec.sheets,
+            [slot]: {
+              ...sheet,
+              frozenHours: nextFrozen,
+              updatedAt: new Date().toISOString(),
+            },
           },
-        },
-      };
-    });
+        };
+      },
+      { kind: 'sheet', slot }
+    );
   };
 
   const handleToggleFreezeSheet = (slot: InspectorSlotId) => {
-    updateCurrentRecord((rec) => {
-      if (rec.lineFrozen) return rec;
-      const sheet = rec.sheets[slot];
-      return {
-        ...rec,
-        sheets: {
-          ...rec.sheets,
-          [slot]: {
-            ...sheet,
-            sheetFrozen: !sheet.sheetFrozen,
-            updatedAt: new Date().toISOString(),
+    updateCurrentRecord(
+      (rec) => {
+        if (rec.lineFrozen) return rec;
+        const sheet = rec.sheets[slot];
+        return {
+          ...rec,
+          sheets: {
+            ...rec.sheets,
+            [slot]: {
+              ...sheet,
+              sheetFrozen: !sheet.sheetFrozen,
+              updatedAt: new Date().toISOString(),
+            },
           },
-        },
-      };
-    });
+        };
+      },
+      { kind: 'sheet', slot }
+    );
   };
 
   const handleToggleFreezeLine = () => {
-    updateCurrentRecord((rec) => ({
-      ...rec,
-      lineFrozen: !rec.lineFrozen,
-    }));
+    updateCurrentRecord(
+      (rec) => ({
+        ...rec,
+        lineFrozen: !rec.lineFrozen,
+      }),
+      { kind: 'full' }
+    );
   };
 
   const handleChangeZeroDefectsOp = (count: number) => {
-    updateCurrentRecord((rec) => {
-      if (rec.lineFrozen) return rec;
-      return { ...rec, zeroDefectsOpCount: count };
-    });
+    updateCurrentRecord(
+      (rec) => {
+        if (rec.lineFrozen) return rec;
+        return { ...rec, zeroDefectsOpCount: count };
+      },
+      { kind: 'full' }
+    );
   };
 
   const handleAddOperatorDefect = (entry: Omit<OperatorDefectRecord, 'id'>) => {
-    updateCurrentRecord((rec) => {
-      if (rec.lineFrozen) return rec;
-      const newRecord: OperatorDefectRecord = {
-        ...entry,
-        id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      };
-      return {
-        ...rec,
-        operatorDefects: [...rec.operatorDefects, newRecord],
-      };
-    });
+    updateCurrentRecord(
+      (rec) => {
+        if (rec.lineFrozen) return rec;
+        const newRecord: OperatorDefectRecord = {
+          ...entry,
+          id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        };
+        return {
+          ...rec,
+          operatorDefects: [...rec.operatorDefects, newRecord],
+        };
+      },
+      { kind: 'full' }
+    );
   };
 
   const handleDeleteOperatorDefect = (id: string) => {
-    updateCurrentRecord((rec) => {
-      if (rec.lineFrozen) return rec;
-      return {
-        ...rec,
-        operatorDefects: rec.operatorDefects.filter((op) => op.id !== id),
-      };
-    });
+    updateCurrentRecord(
+      (rec) => {
+        if (rec.lineFrozen) return rec;
+        return {
+          ...rec,
+          operatorDefects: rec.operatorDefects.filter((op) => op.id !== id),
+        };
+      },
+      { kind: 'full' }
+    );
   };
 
   const handleUpdateInspectorProfile = (
@@ -276,16 +453,19 @@ export default function App() {
     field: 'name' | 'employeeId',
     value: string
   ) => {
-    updateCurrentRecord((rec) => ({
-      ...rec,
-      inspectors: {
-        ...rec.inspectors,
-        [slot]: {
-          ...rec.inspectors[slot],
-          [field]: value,
+    updateCurrentRecord(
+      (rec) => ({
+        ...rec,
+        inspectors: {
+          ...rec.inspectors,
+          [slot]: {
+            ...rec.inspectors[slot],
+            [field]: value,
+          },
         },
-      },
-    }));
+      }),
+      { kind: 'full' }
+    );
   };
 
   const handleImportRecords = (imported: Record<string, LineDayRecord>) => {
@@ -293,6 +473,30 @@ export default function App() {
       ...prev,
       ...imported,
     }));
+    if (auth.currentUser) {
+      uploadRecordsToFirestore(imported).catch(() => {
+        // Local state already updated
+      });
+    }
+  };
+
+  const handleSyncAllToCloud = async () => {
+    if (!auth.currentUser) {
+      await handleSignIn();
+      if (!auth.currentUser) {
+        return { ok: false, count: 0, message: 'Sign-in required' };
+      }
+    }
+    const res = await uploadRecordsToFirestore(allRecords);
+    if (res.ok) {
+      setCloudError(null);
+    } else if (res.code === 'permission-denied') {
+      setCloudError(
+        'Firestore permission denied on nfl-inspection. In Firebase Console -> Firestore Database -> Rules, allow authenticated access to the "line_inspections" collection. Local storage remains active.'
+      );
+      setCloudErrorDismissed(false);
+    }
+    return res;
   };
 
   const scrollToElement = (id: string) => {
@@ -322,14 +526,35 @@ export default function App() {
         lang={lang}
         allRecords={allRecords}
         showLinePicker={activeTab !== 'floor-summary'}
+        userEmail={user?.email ?? null}
+        authBusy={authBusy}
         onChangeFloor={handleChangeFloor}
         onChangeLine={handleChangeLine}
         onChangeInspectionType={setInspectionType}
         onChangeDate={setDate}
         onToggleLang={() => setLang((prev) => (prev === 'en' ? 'bn' : 'en'))}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
       />
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {cloudError && !cloudErrorDismissed && (
+          <div
+            role="alert"
+            className="no-print flex items-start justify-between gap-3 px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950"
+          >
+            <p className="leading-relaxed">{cloudError}</p>
+            <button
+              type="button"
+              onClick={() => setCloudErrorDismissed(true)}
+              aria-label="Dismiss sync notice"
+              className="p-1 text-amber-700 hover:text-amber-950 rounded shrink-0"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
         {activeTab === 'inspection' && (
           <>
             {/* Report Title Header (Matches Reference Image: End Line Inspection / Floor / Line) */}
@@ -478,6 +703,7 @@ export default function App() {
               setActiveTab('inspection');
             }}
             onImportRecords={handleImportRecords}
+            onSyncAllToCloud={handleSyncAllToCloud}
           />
         )}
 

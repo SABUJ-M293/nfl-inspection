@@ -1,4 +1,4 @@
-import { Calendar, Lock, ShieldCheck } from 'lucide-react';
+import { Calendar, Lock, LogIn, LogOut, ShieldCheck } from 'lucide-react';
 import { FLOOR_BY_ID, FLOORS } from '../data/factoryConfig';
 import { getText } from '../data/translations';
 import {
@@ -17,11 +17,15 @@ interface WorkspaceToolbarProps {
   lang: Language;
   allRecords: Record<string, LineDayRecord>;
   showLinePicker: boolean;
+  userEmail: string | null;
+  authBusy: boolean;
   onChangeFloor: (floorId: FloorId) => void;
   onChangeLine: (line: string) => void;
   onChangeInspectionType: (type: InspectionType) => void;
   onChangeDate: (date: string) => void;
   onToggleLang: () => void;
+  onSignIn: () => void;
+  onSignOut: () => void;
 }
 
 export function WorkspaceToolbar({
@@ -32,11 +36,15 @@ export function WorkspaceToolbar({
   lang,
   allRecords,
   showLinePicker,
+  userEmail,
+  authBusy,
   onChangeFloor,
   onChangeLine,
   onChangeInspectionType,
   onChangeDate,
   onToggleLang,
+  onSignIn,
+  onSignOut,
 }: WorkspaceToolbarProps) {
   const t = getText(lang);
   const currentFloor = FLOOR_BY_ID[floorId];
@@ -141,6 +149,42 @@ export function WorkspaceToolbar({
             >
               {lang === 'bn' ? 'English' : 'বাংলা'}
             </button>
+
+            {/* Firebase Cloud Auth Control */}
+            {userEmail ? (
+              <div className="inline-flex items-center gap-2 pl-2 border-l border-slate-200">
+                <span className="text-xs font-medium text-slate-600 max-w-[140px] truncate hidden sm:inline">
+                  {userEmail}
+                </span>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  disabled={authBusy}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold border border-slate-200 rounded-lg text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{lang === 'bn' ? 'সাইন আউট' : 'Sign Out'}</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onSignIn}
+                disabled={authBusy}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+              >
+                <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {authBusy
+                    ? lang === 'bn'
+                      ? 'লগইন হচ্ছে...'
+                      : 'Signing in...'
+                    : lang === 'bn'
+                    ? 'ক্লাউড সিঙ্ক লগইন'
+                    : 'Sign In to Sync'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
 
