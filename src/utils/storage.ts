@@ -1,15 +1,19 @@
 import { buildRecordKey, DEFECT_CATEGORIES, FLOORS, HOUR_COUNT } from '../data/factoryConfig';
 import {
+  CustomLinesByFloor,
   FloorId,
+  HourlyAuditEntry,
   HourlyInspectorSheet,
   InspectionType,
   InspectorProfile,
   InspectorSlotId,
   LineDayRecord,
 } from '../types/inspection';
-import { createEmptySheet } from './qualityMath';
+import { createEmptyAuditEntries, createEmptySheet } from './qualityMath';
 
 export const STORAGE_KEY = 'nfl_qc_inspection_records_v1';
+export const CUSTOM_LINES_STORAGE_KEY = 'nfl_qc_custom_lines_v1';
+export const SUNDAY_OPEN_STORAGE_KEY = 'nfl_qc_sunday_open_weeks_v1';
 
 export function getTodayDateString(): string {
   const now = new Date();
@@ -70,6 +74,7 @@ export function createEmptyLineRecord(
       'inspector-2': createEmptySheet(),
       'inspector-3': createEmptySheet(),
     },
+    auditEntries: createEmptyAuditEntries(),
     zeroDefectsOpCount: 0,
     operatorDefects: [],
     lineFrozen: false,
@@ -165,6 +170,23 @@ export function buildInitialSeedRecords(today: string): Record<string, LineDayRe
     'C&A Europe'
   );
   lineAEnd.zeroDefectsOpCount = 8;
+  lineAEnd.auditEntries = createEmptyAuditEntries().map((entry, idx) => {
+    if (idx < 8) {
+      const defectsList = [2, 2, 3, 2, 2, 1, 2, 2];
+      const defectiveList = [2, 2, 2, 2, 2, 1, 2, 1];
+      return {
+        ...entry,
+        checkQty: 32,
+        defects: defectsList[idx],
+        defectiveGmts: defectiveList[idx],
+        auditorName: 'Md. Rashed (QA)',
+        status: defectsList[idx] <= 2 ? 'pass' : 'fail',
+        remarks: defectsList[idx] > 2 ? 'Open seam follow-up' : 'OK',
+        updatedAt: new Date().toISOString(),
+      };
+    }
+    return entry;
+  });
   lineAEnd.operatorDefects = [
     { id: 'op-1', operation: 'Neck Joint', operatorName: 'সকিনা', checkQty: 270, defectQty: 7, hourIndex: 7 },
     { id: 'op-2', operation: 'Side Joint', operatorName: 'তাসলিমা', checkQty: 270, defectQty: 5, hourIndex: 7 },
@@ -174,8 +196,8 @@ export function buildInitialSeedRecords(today: string): Record<string, LineDayRe
   ];
   records[lineAEnd.id] = lineAEnd;
 
-  // Prior day history for Line A End Line so Weekly & Monthly DHU are genuine multi-day rollups
-  const prevDay1 = offsetDate(today, -2);
+  // Prior day history for Line A End Line (yesterday in same week + last week) so Weekly & Monthly reports work immediately
+  const prevDay1 = offsetDate(today, -1);
   const lineAEndPrev1 = createEmptyLineRecord(prevDay1, 'sewing-01', 'A', 'end-line');
   lineAEndPrev1.sheets['inspector-1'] = populateSheet(
     [250, 250, 250, 250, 250, 250, 250, 250, 0, 0],
@@ -190,6 +212,22 @@ export function buildInitialSeedRecords(today: string): Record<string, LineDayRe
     8
   );
   records[lineAEndPrev1.id] = lineAEndPrev1;
+
+  const prevWeekDay = offsetDate(today, -7);
+  const lineAEndPrevWeek = createEmptyLineRecord(prevWeekDay, 'sewing-01', 'A', 'end-line');
+  lineAEndPrevWeek.sheets['inspector-1'] = populateSheet(
+    [220, 220, 220, 220, 220, 220, 220, 220, 0, 0],
+    [10, 10, 9, 10, 9, 9, 8, 9, 0, 0],
+    [10, 10, 9, 10, 9, 9, 8, 9, 0, 0],
+    {
+      open_seam: [4, 4, 4, 4, 3, 3, 3, 3, 0, 0],
+      uncut_thread: [4, 4, 3, 4, 4, 4, 3, 3, 0, 0],
+      skip_stitch: [3, 3, 3, 3, 3, 3, 2, 3, 0, 0],
+      broken_stitch: [2, 2, 2, 2, 2, 2, 2, 2, 0, 0],
+    },
+    8
+  );
+  records[lineAEndPrevWeek.id] = lineAEndPrevWeek;
 
   // Line A In-Line Process (Today) - Completely separate from End Line!
   const lineAInline = createEmptyLineRecord(today, 'sewing-01', 'A', 'in-line');
@@ -483,7 +521,104 @@ export function normalizeLineRecord(
     }
   }
 
+  if (Array.isArray(data.auditEntries)) {
+    base.auditEntries = createEmptyAuditEntries().map((empty, idx) => {
+      const incoming = data.auditEntries?.[idx] as Partial<HourlyAuditEntry> | undefined;
+      if (!incoming || typeof incoming !== 'object') return empty;
+      return {
+        hourIndex: idx,
+        checkQty: Math.max(0, Number(incoming.checkQty) || 0),
+        defects: Math.max(0, Number(incoming.defects) || 0),
+        defectiveGmts: Math.max(0, Number(incoming.defectiveGmts) || 0),
+        auditorName: typeof incoming.auditorName === 'string' ? incoming.auditorName : '',
+        status:
+          incoming.status === 'pass' || incoming.status === 'fail'
+            ? incoming.status
+            : 'pending',
+        remarks: typeof incoming.remarks === 'string' ? incoming.remarks : '',
+        updatedAt:
+          typeof incoming.updatedAt === 'string' ? incoming.updatedAt : empty.updatedAt,
+      };
+    });
+  } else if (data.auditEntries && typeof data.auditEntries === 'object') {
+    // Support map-merged Firestore format { "0": {...}, "1": {...} }
+    const mapObj = data.auditEntries as Record<string, Partial<HourlyAuditEntry>>;
+    base.auditEntries = createEmptyAuditEntries().map((empty, idx) => {
+      const incoming = mapObj[String(idx)];
+      if (!incoming || typeof incoming !== 'object') return empty;
+      return {
+        hourIndex: idx,
+        checkQty: Math.max(0, Number(incoming.checkQty) || 0),
+        defects: Math.max(0, Number(incoming.defects) || 0),
+        defectiveGmts: Math.max(0, Number(incoming.defectiveGmts) || 0),
+        auditorName: typeof incoming.auditorName === 'string' ? incoming.auditorName : '',
+        status:
+          incoming.status === 'pass' || incoming.status === 'fail'
+            ? incoming.status
+            : 'pending',
+        remarks: typeof incoming.remarks === 'string' ? incoming.remarks : '',
+        updatedAt:
+          typeof incoming.updatedAt === 'string' ? incoming.updatedAt : empty.updatedAt,
+      };
+    });
+  }
+
   return base;
+}
+
+export function sanitizeLineCode(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 8);
+}
+
+export function loadCustomLines(): CustomLinesByFloor {
+  const empty: CustomLinesByFloor = {
+    'sewing-01': [],
+    'sewing-02': [],
+    'sewing-03': [],
+  };
+  try {
+    const raw = localStorage.getItem(CUSTOM_LINES_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<CustomLinesByFloor>;
+    return {
+      'sewing-01': Array.isArray(parsed['sewing-01']) ? parsed['sewing-01'].map(sanitizeLineCode).filter(Boolean) : [],
+      'sewing-02': Array.isArray(parsed['sewing-02']) ? parsed['sewing-02'].map(sanitizeLineCode).filter(Boolean) : [],
+      'sewing-03': Array.isArray(parsed['sewing-03']) ? parsed['sewing-03'].map(sanitizeLineCode).filter(Boolean) : [],
+    };
+  } catch {
+    return empty;
+  }
+}
+
+export function saveCustomLines(customLines: CustomLinesByFloor): void {
+  try {
+    localStorage.setItem(CUSTOM_LINES_STORAGE_KEY, JSON.stringify(customLines));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function loadSundayOpenWeeks(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(SUNDAY_OPEN_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveSundayOpenWeeks(map: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(SUNDAY_OPEN_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 export function validateImportedRecords(

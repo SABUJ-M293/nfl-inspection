@@ -3,6 +3,7 @@ import { ArrowUpRight, CloudUpload, Download, Lock, Upload } from 'lucide-react'
 import { FLOOR_BY_ID, FLOORS } from '../data/factoryConfig';
 import { getText } from '../data/translations';
 import {
+  CustomLinesByFloor,
   FloorId,
   InspectionType,
   Language,
@@ -23,6 +24,7 @@ interface FloorSummaryViewProps {
   inspectionType: InspectionType;
   lang: Language;
   allRecords: Record<string, LineDayRecord>;
+  customLines: CustomLinesByFloor;
   onSelectFloor: (floorId: FloorId) => void;
   onOpenLine: (floorId: FloorId, line: string) => void;
   onImportRecords: (records: Record<string, LineDayRecord>) => void;
@@ -35,6 +37,7 @@ export function FloorSummaryView({
   inspectionType,
   lang,
   allRecords,
+  customLines,
   onSelectFloor,
   onOpenLine,
   onImportRecords,
@@ -49,13 +52,29 @@ export function FloorSummaryView({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const floorConfig = FLOOR_BY_ID[floorId];
-  const summary = buildFloorSummary(allRecords, floorId, date, scopeFilter);
+  const summary = buildFloorSummary(
+    allRecords,
+    floorId,
+    date,
+    scopeFilter,
+    customLines[floorId] || []
+  );
 
   // Also calculate all 3 floors quick comparison strip
   const allFloorSummaries = FLOORS.map((f) => ({
     config: f,
-    summary: buildFloorSummary(allRecords, f.id, date, scopeFilter),
+    summary: buildFloorSummary(
+      allRecords,
+      f.id,
+      date,
+      scopeFilter,
+      customLines[f.id] || []
+    ),
   }));
+  const totalFactoryLines = allFloorSummaries.reduce(
+    (sum, f) => sum + f.summary.lines.length,
+    0
+  );
 
   const factoryTotalCheck = allFloorSummaries.reduce(
     (s, f) => s + f.summary.totalCheckQty,
@@ -284,7 +303,7 @@ export function FloorSummaryView({
                     isCurrent ? 'text-orange-200' : 'text-slate-400'
                   }`}
                 >
-                  9 Lines
+                  {fSum.lines.length} Lines
                 </span>
               </div>
               <div className="mt-2.5 flex items-baseline justify-between gap-2">
@@ -307,8 +326,8 @@ export function FloorSummaryView({
         <div className="p-4 rounded-xl bg-slate-900 text-white border border-slate-800">
           <p className="text-xs font-bold text-slate-300">
             {lang === 'bn'
-              ? 'সম্পূর্ণ ফ্যাক্টরি (৩ ফ্লোর · ২৭ লাইন)'
-              : 'Factory Total (3 Floors · 27 Lines)'}
+              ? `সম্পূর্ণ ফ্যাক্টরি (৩ ফ্লোর · ${totalFactoryLines} লাইন)`
+              : `Factory Total (3 Floors · ${totalFactoryLines} Lines)`}
           </p>
           <div className="mt-2.5 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-extrabold font-mono tabular-nums text-orange-400">
@@ -468,7 +487,7 @@ export function FloorSummaryView({
                     : `${floorConfig.nameEn} Total`}
                 </td>
                 <td className="py-3.5 px-3 text-center font-mono text-xs text-slate-500">
-                  9 Lines
+                  {summary.lines.length} Lines
                 </td>
                 <td className="py-3.5 px-3 text-right font-mono tabular-nums">
                   {summary.totalCheckQty}

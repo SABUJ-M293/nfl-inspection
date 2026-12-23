@@ -58,6 +58,32 @@ export interface HourlyInspectorSheet {
   updatedAt: string;
 }
 
+export interface HourlyAuditEntry {
+  hourIndex: number; // 0..9
+  checkQty: number;
+  defects: number;
+  defectiveGmts: number;
+  auditorName: string;
+  /** 'pass' | 'fail' | 'pending' */
+  status: 'pass' | 'fail' | 'pending';
+  remarks?: string;
+  updatedAt: string;
+}
+
+export interface AuditSummaryMetrics {
+  entries: HourlyAuditEntry[];
+  auditedHoursCount: number;
+  passedHoursCount: number;
+  failedHoursCount: number;
+  totalCheckQty: number;
+  totalDefects: number;
+  totalDefectiveGmts: number;
+  auditDhu: number;
+  auditPassRate: number;
+  latestAuditedHourIndex: number;
+  latestHourAuditDhu: number;
+}
+
 export interface LineDayRecord {
   /** Unique composite key: `${date}__${floorId}__${line}__${inspectionType}` */
   id: string;
@@ -69,12 +95,93 @@ export interface LineDayRecord {
   inspectorCount: 2 | 3;
   inspectors: Record<InspectorSlotId, InspectorProfile>;
   sheets: Record<InspectorSlotId, HourlyInspectorSheet>;
+  /** 10 hourly audit entries (linked directly to Hourly Audit OQL / DHU & Pass Rate KPIs) */
+  auditEntries: HourlyAuditEntry[];
   /** Zero-defect operators count (e.g. 8p) */
   zeroDefectsOpCount: number;
   /** Operation / Operator highest defects entries */
   operatorDefects: OperatorDefectRecord[];
   /** Line-wide freeze override */
   lineFrozen: boolean;
+}
+
+export interface NflWeekInfo {
+  isoYear: number;
+  weekNumber: number;
+  /** e.g. "Week-52", "Week-1" */
+  weekLabel: string;
+  /** Unique sortable key e.g. "2026-W52" */
+  weekKey: string;
+  /** Monday YYYY-MM-DD */
+  mondayDate: string;
+  /** Saturday YYYY-MM-DD */
+  saturdayDate: string;
+  /** Sunday YYYY-MM-DD (optional working day) */
+  sundayDate: string;
+  /** All 7 dates Mon..Sun */
+  dates: string[];
+}
+
+export interface WeeklyDayRow {
+  date: string;
+  dayShortEn: string;
+  dayShortBn: string;
+  isSunday: boolean;
+  totalCheckQty: number;
+  totalDefectiveGmts: number;
+  totalDefects: number;
+  dhu: number;
+  totalRectified: number;
+  totalBalance: number;
+  hasData: boolean;
+}
+
+export interface WeeklyReportSummary {
+  week: NflWeekInfo;
+  sundayOpen: boolean;
+  days: WeeklyDayRow[];
+  activeDaysCount: number;
+  totalCheckQty: number;
+  totalDefectiveGmts: number;
+  totalDefects: number;
+  weeklyDhu: number;
+  totalRectified: number;
+  totalBalance: number;
+}
+
+export interface MonthlyReportSummary {
+  monthKey: string; // YYYY-MM
+  monthLabelEn: string;
+  monthLabelBn: string;
+  activeDaysCount: number;
+  weeksIncluded: string[];
+  totalCheckQty: number;
+  totalDefectiveGmts: number;
+  totalDefects: number;
+  monthlyDhu: number;
+  totalRectified: number;
+  totalBalance: number;
+}
+
+export type CustomLinesByFloor = Record<FloorId, string[]>;
+
+export interface AppNotification {
+  id: string;
+  timestamp: string;
+  type: 'update' | 'alert' | 'sync' | 'freeze';
+  titleEn: string;
+  titleBn: string;
+  detailEn: string;
+  detailBn: string;
+  read: boolean;
+}
+
+export interface AuthSession {
+  userId: string;
+  displayName: string;
+  mode: 'authenticated' | 'live-viewer';
+  provider: 'firebase' | 'local-pbkdf2' | 'viewer';
+  signedInAt: string;
 }
 
 export interface HistoricalPeriodMetric {

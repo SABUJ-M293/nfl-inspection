@@ -1,10 +1,14 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAnalytics, isSupported as isAnalyticsSupported, Analytics } from 'firebase/analytics';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  signInAnonymously,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   User,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
@@ -31,8 +35,44 @@ export async function signInWithGoogle(): Promise<User> {
   return result.user;
 }
 
+export async function signInFirebaseEmail(
+  email: string,
+  password: string
+): Promise<User> {
+  const result = await signInWithEmailAndPassword(auth, email, password);
+  return result.user;
+}
+
+export async function registerFirebaseEmail(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<User> {
+  const result = await createUserWithEmailAndPassword(auth, email, password);
+  if (displayName && result.user) {
+    await updateProfile(result.user, { displayName }).catch(() => {
+      // Non-blocking profile update
+    });
+  }
+  return result.user;
+}
+
+export async function tryAnonymousLiveAuth(): Promise<User | null> {
+  if (auth.currentUser) return auth.currentUser;
+  try {
+    const res = await signInAnonymously(auth);
+    return res.user;
+  } catch {
+    return null;
+  }
+}
+
 export async function signOutUser(): Promise<void> {
-  await signOut(auth);
+  if (auth.currentUser) {
+    await signOut(auth).catch(() => {
+      // Ignore if already signed out
+    });
+  }
 }
 
 let analyticsInstance: Analytics | null = null;

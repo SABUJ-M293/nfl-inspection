@@ -19,6 +19,7 @@ interface HourlyInspectionMatrixProps {
   combinedMatrix: AggregatedMatrix;
   selectedSlot: InspectorSlotId | 'combined';
   lang: Language;
+  readOnlyMode?: boolean;
   onSelectSlot: (slot: InspectorSlotId | 'combined') => void;
   onChangeInspectorCount: (count: 2 | 3) => void;
   onUpdateDefect: (
@@ -48,6 +49,7 @@ export function HourlyInspectionMatrix({
   combinedMatrix,
   selectedSlot,
   lang,
+  readOnlyMode = false,
   onSelectSlot,
   onChangeInspectorCount,
   onUpdateDefect,
@@ -69,7 +71,7 @@ export function HourlyInspectionMatrix({
     : aggregateSheets(activeSheet ? [activeSheet] : []);
 
   const isSheetLocked =
-    record.lineFrozen || (activeSheet ? activeSheet.sheetFrozen : false);
+    readOnlyMode || record.lineFrozen || (activeSheet ? activeSheet.sheetFrozen : false);
 
   const filteredCategories = DEFECT_CATEGORIES.filter((cat) => {
     if (!searchQuery.trim()) return true;
@@ -126,7 +128,7 @@ export function HourlyInspectionMatrix({
             </button>
 
             {/* Freeze Current Inspector Sheet OR Entire Line */}
-            {!isCombined ? (
+            {!readOnlyMode && !isCombined ? (
               <button
                 type="button"
                 onClick={() => onToggleFreezeSheet(selectedSlot)}
@@ -147,7 +149,7 @@ export function HourlyInspectionMatrix({
                   {activeSheet?.sheetFrozen ? t.unfreezeSheet : t.freezeSheet}
                 </span>
               </button>
-            ) : (
+            ) : !readOnlyMode ? (
               <button
                 type="button"
                 onClick={onToggleFreezeLine}
@@ -173,7 +175,7 @@ export function HourlyInspectionMatrix({
                     : 'Freeze Entire Line'}
                 </span>
               </button>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -459,6 +461,7 @@ export function HourlyInspectionMatrix({
 
                   {rowVals.map((val, hourIdx) => {
                     const cellLocked =
+                      readOnlyMode ||
                       isCombined ||
                       record.lineFrozen ||
                       (activeSheet
@@ -577,6 +580,7 @@ export function HourlyInspectionMatrix({
               </td>
               {displayMatrix.hourlyCheckQty.map((val, hourIdx) => {
                 const cellLocked =
+                  readOnlyMode ||
                   isCombined ||
                   record.lineFrozen ||
                   (activeSheet
@@ -645,6 +649,7 @@ export function HourlyInspectionMatrix({
               </td>
               {displayMatrix.hourlyDefectiveGmts.map((val, hourIdx) => {
                 const cellLocked =
+                  readOnlyMode ||
                   isCombined ||
                   record.lineFrozen ||
                   (activeSheet
@@ -746,6 +751,7 @@ export function HourlyInspectionMatrix({
               </td>
               {displayMatrix.hourlyRectified.map((val, hourIdx) => {
                 const cellLocked =
+                  readOnlyMode ||
                   isCombined ||
                   record.lineFrozen ||
                   (activeSheet
